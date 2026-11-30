@@ -1,0 +1,4 @@
+interface:
+  display_name: "Keyword Research Workbench"
+  short_description: "先免费扩词与分组，等用户选词后再进行证据验证和可选付费查量"
+  default_prompt: "Use $keyword-research-workbench to expand my idea into a complete keyword pool and shortlist, then wait for my selection before validation."

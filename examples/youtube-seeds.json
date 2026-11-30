@@ -1,0 +1,8 @@
+[
+  {"seed": "youtube transcript", "label": "提取现有字幕文本"},
+  {"seed": "youtube subtitle downloader", "label": "下载字幕文件"},
+  {"seed": "youtube transcript api", "label": "字幕API与自动化"},
+  {"seed": "youtube playlist transcript", "label": "播放列表字幕处理"},
+  {"seed": "youtube transcript without subtitles", "label": "无字幕视频转写"},
+  {"seed": "youtube transcript translator", "label": "字幕翻译"}
+]
