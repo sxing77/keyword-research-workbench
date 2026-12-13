@@ -1,3 +1,1 @@
-"""Two-round keyword research workbench. Python 3.10+, standard library only."""
-
-__version__ = "0.1.0"
+"""Lightweight keyword radar, domain age checker, and opt-in paid volume lookup."""

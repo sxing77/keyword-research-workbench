@@ -1,4 +1,4 @@
 interface:
   display_name: "Keyword Research Workbench"
-  short_description: "�������������飬���û�ѡ�ʺ��ٽ���֤����֤�Ϳ�ѡ���Ѳ���"
-  default_prompt: "Use $keyword-research-workbench to expand my idea into a complete keyword pool and shortlist, then wait for my selection before validation."
+  short_description: "轻量三入口工具站选词：无目标发散找切口、15秒免费快扫（Suggest+RDAP+GitHub）、竞品站龄与10分制拍板"
+  default_prompt: "用 keyword-research-workbench 帮我找英文工具站方向：如果我还没目标先发散5-8个窄切口，选定后直接跑免费雷达快扫，最后对看中的词做竞品与商业化拍板。"

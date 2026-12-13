@@ -1,15 +1,9 @@
-# 来源与融合范围
+# 来源与轻量化重组说明
 
-创建日期：2026-11-30。独立本地融合实现，不修改三个来源仓库，不代表上游作者发布联合版本。
+本仓库为本地独立实现，不修改上游仓库。2026-12-13 从重型两轮审计状态机瘦身为**轻量三入口工作台**（入口 A 发散 / 入口 B 免费快扫 / 入口 C 竞品拍板），仅保留 3 个核心 CLI 命令（`radar` / `domains` / `paid-volume`）。
 
-| 来源 | 本地版本 | 采用内容 |
+| 来源 | 本地参考位置 | 吸收的精华 |
 |---|---|---|
-| MicroSaaS Keyword Radar / Albert0919 | D:\skillhub\microsaas-keyword-radar，02b8c01 | 采用意图后缀扩词和官方RDAP映射，重写来源追踪、错误处理及分组；MIT署名保留在third_party。 |
-| English Keyword Research | D:\giteeWorkspace\english-keyword-research，基于1a34a4f的本地增强版 | 参考需求原文、替代核查、反证及分层验证，重新实现证据契约和校验器，不复制原包全文或validate_results.py。其自身也有第三方来源，不声称本项目原创其内容。 |
-| Money Keywords | D:\giteeWorkspace\money-keywords，包标注1.2.0 | 参考先扩后筛、真实搜索结果、商业判断及付费查量，按官方API文档重新实现，不复制dfs.py和原包细则全文。 |
-
-English和Money未见明确开放许可，未将其原包并入，也不为其重新授予许可。Radar衍生部分保留原MIT许可；本项目其余新代码暂未指定对外发布许可，当前按用户要求本地使用。
-
-关键变化：第一轮awaiting_selection门槛；默认免费与付费权限分离；请求前预算预留及中断保护；未知/真实零/接口失败分开；原始响应可追溯；五项判断关联证据而不输出虚构商业评分。
-
-第三方接口可能限流或变更契约。mock测试只证明程序在给定契约下的行为，不声明真实收费账号已联通。
+| MicroSaaS Keyword Radar / Albert0919 | `D:\skillhub\microsaas-keyword-radar` | 意图后缀并发扩词、品牌词提醒、官方 RDAP 域名站龄探测与 GitHub 90 天热度交叉印证；MIT 许可保留在 `third_party/microsaas-keyword-radar.LICENSE`。 |
+| English Keyword Research | `D:\giteeWorkspace\english-keyword-research` | 没目标时的真实痛点发散思路（社区求助、差评缺口、平台规则变化、工具站目录）与“不编造数据、区分真实需求与假设”的核查底线。 |
+| Money Keywords | `D:\giteeWorkspace\money-keywords` | 近期新东西信号漏斗、谷歌前 20 名看 1 年内新站专门页、对标站定价与 sitemap 拆解、10 分制 Go/No-Go 拍板标准，以及可选 Glasser/DataForSEO 付费查量。 |

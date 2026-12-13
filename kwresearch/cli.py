@@ -1,134 +1,146 @@
-"""Explicit commands: expand -> user selection -> free verification -> evidence."""
+"""Lightweight 3-command CLI: radar (free 15s scan), domains (RDAP age check), paid-volume (opt-in)."""
 
 import argparse
 import json
 from pathlib import Path
 
-from . import paid
-from .evidence import audit, decision
-from .free_sources import research_plan
-from .report import export_reports
-from .storage import RunStore, WorkflowError, event, read_json, write_json
-from .transport import HttpClient
-from .workflow import create_run, evidence_template, import_bundle, select_groups, verify_free
+from .paid import fetch_paid_volume
+from .radar import check_domains, run_radar
+from .report import export_radar
+from .transport import HttpClient, RadarError
 
 
-def parser():
-    p = argparse.ArgumentParser(description="两轮关键词调研：先返回完整词池和精选组，用户选择后验证；默认免费。")
+def _read_lines_or_json(path: str) -> list:
+    raw = Path(path).read_text(encoding="utf-8-sig").strip()
+    if raw.startswith("["):
+        data = json.loads(raw)
+        if not isinstance(data, list):
+            raise RadarError("JSON 文件内容必须是数组。")
+        return data
+    return [line.strip() for line in raw.splitlines() if line.strip() and not line.strip().startswith("#")]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        description="轻量英文关键词与工具站雷达：免费快扫（radar）、域名站龄批查（domains）、可选付费查量（paid-volume）。"
+    )
     sub = p.add_subparsers(dest="command", required=True)
-    def command(name, help):
-        c = sub.add_parser(name, help=help)
-        c.add_argument("--run", required=True, help="本轮独立目录")
-        return c
-    c = command("expand", "第一轮：只扩词，结束后等待用户选择")
-    c.add_argument("--prompt", required=True)
-    c.add_argument("--seed", action="append", default=[])
-    c.add_argument("--seeds-file", help='JSON列表，如 [{"seed":"...","label":"中文需求组"}]')
-    c.add_argument("--market", default="US")
-    c.add_argument("--language", default="en")
-    c.add_argument("--shortlist", type=int, default=6)
-    c = command("select", "记录第二轮用户选择；不自动启动验证")
-    scope = c.add_mutually_exclusive_group(required=True)
-    scope.add_argument("--groups", help="逗号分隔组号")
-    scope.add_argument("--continue-recommended", action="store_true", help="用户说继续时，选第一轮明示的默认组")
-    c.add_argument("--message", required=True, help="用户第二轮原话")
-    c = command("verify", "第二轮免费探测，输出后续原文核查计划；不调用付费接口")
-    c.add_argument("--tlds", default="com,ai")
-    c.add_argument("--domain-limit", type=int, default=3)
-    c.add_argument("--no-github", action="store_true")
-    command("status", "查看阶段、组号、缺口、费用")
-    command("plan", "输出用户选词范围内的免费研究计划")
-    c = command("evidence-template", "生成五项未知的证据包模板，不生成伪证据")
-    c.add_argument("--out", required=True)
-    c = command("import-evidence", "校验证据与反证后导入")
-    c.add_argument("--file", required=True)
-    command("check", "核对证据文件、哈希、关联及阶段")
-    command("report", "重建完整词池及验证报告")
-    c = command("authorize-paid", "只记录明确的通道和本轮总预算授权，不发送请求")
-    c.add_argument("--provider", choices=("dataforseo", "glasser"), required=True)
-    c.add_argument("--budget-usd", required=True)
-    c.add_argument("--message", required=True)
-    c.add_argument("--kinds", default="volume", help="授权查量类型，默认volume；逗号分隔")
-    command("set-free", "撤销后续付费权限；历史账单与未结算预留保留")
-    c = command("metrics", "显式执行已授权的付费查量；无授权直接拒绝")
-    c.add_argument("--kind", choices=("volume", "overview"), default="volume")
-    c.add_argument("--reserve-usd", default="0.10", help="本次保守预留额，先核对供应商当前报价")
-    c.add_argument("--env-file", help="可选凭证文件，不搜索其他项目或上级目录")
-    c = command("reconcile", "用本地账单记录核对同一未结算请求，不重发请求")
-    c.add_argument("--entry-id", required=True)
-    c.add_argument("--actual-usd", required=True)
-    c.add_argument("--receipt", required=True, help="本轮目录中的脱敏账单文件相对路径")
-    c.add_argument("--message", required=True)
+
+    c = sub.add_parser("radar", help="免费快扫：Suggest 意图扩词 + 噪点清洗 + 官方 RDAP 域名空位/站龄 + GitHub 90天热度")
+    c.add_argument("--run", required=True, help="本次输出目录（如 runs/my-topic-2026-12-13）")
+    c.add_argument("--seed", action="append", default=[], help="英文词根，可重复传入（1-8个）")
+    c.add_argument("--seeds-file", help='词根文件（JSON数组如 [{"seed":"...","label":"中文名"}] 或每行一个词根）')
+    c.add_argument("--prompt", default="", help="可选：本次方向简述")
+    c.add_argument("--market", default="US", help="两位地区代码，默认 US")
+    c.add_argument("--language", default="en", help="语言代码，默认 en")
+    c.add_argument("--tlds", default="com,ai", help="要探测的域名后缀，逗号分隔，默认 com,ai")
+    c.add_argument("--domain-limit", type=int, default=4, help="每个词根组额外探测几个高意图词域名（0-15），默认 4")
+    c.add_argument("--no-github", action="store_true", help="跳过 GitHub 90 天热度查询")
+
+    d = sub.add_parser("domains", help="批量查询域名注册日期、站龄与 Tranco 全球流量层级（支持直接传完整 URL）")
+    d.add_argument("--domain", action="append", default=[], help="域名或完整 URL，可重复传入")
+    d.add_argument("--file", help="每行一个域名/URL 或 JSON 数组文件")
+    d.add_argument("--no-traffic", action="store_true", help="跳过 Tranco 免费流量排名查询")
+    d.add_argument("--out", help="可选：保存 JSON 结果到文件")
+
+    v = sub.add_parser("paid-volume", help="可选付费查量/整站流量估算（仅在用户明确授权通道和预算后使用）")
+    v.add_argument("--provider", choices=("glasser", "dataforseo"), required=True)
+    v.add_argument("--budget-usd", required=True, help="本次最高预算（美元）")
+    v.add_argument("--auth-note", required=True, help="记录用户明确授权付费的原话或说明")
+    v.add_argument("--kind", choices=("volume", "overview", "traffic"), default="volume")
+    v.add_argument("--keyword", action="append", default=[], help="英文关键词（kind=traffic 时传域名），可重复传入")
+    v.add_argument("--keywords-file", help="每行一个词/域名或 JSON 数组文件")
+    v.add_argument("--env-file", help="可选：显式指定 .env 凭证文件")
+    v.add_argument("--out", help="可选：保存结果 JSON 到文件")
     return p
 
 
-def summarize(data, store):
-    return {"run": str(store.root), "phase": data["phase"], "mode": data["payment"]["mode"],
-            "keywords": len(data["keywords"]), "observed": sum(k["observed"] for k in data["keywords"]),
-            "selected_groups": (data["selection"] or {}).get("group_ids", []),
-            "recommended_groups": [{"id": g["id"], "label": g["label"], "observed": g["observed_count"]} for g in data["groups"] if g["recommended"]],
-            "default_validation_groups": data["default_validation_group_ids"], "cost": paid.accounting(data),
-            "decisions": {a["group_id"]: decision(a) for a in data["assessments"]},
-            "gaps": data["gaps"], "html": str(store.root / "keywords.html")}
-
-
-def main(argv=None):
-    args = parser().parse_args(argv)
-    store = RunStore(args.run)
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
     client = HttpClient()
     try:
-        if args.command == "expand":
-            seeds = read_json(args.seeds_file) if args.seeds_file else args.seed
-            data = create_run(store, client, prompt=args.prompt, seeds=seeds,
-                              profile={"market": args.market.upper(), "language": args.language.lower()}, shortlist=args.shortlist)
-            result = summarize(data, store)
-        else:
-            with store.lock():
-                data = store.load()
-                result = None
-                if args.command == "select":
-                    groups = data["default_validation_group_ids"] if args.continue_recommended else [g.strip() for g in args.groups.split(",") if g.strip()]
-                    select_groups(data, groups, args.message)
-                elif args.command == "verify":
-                    verify_free(data, store, client, tlds=tuple(t.strip().lower().lstrip(".") for t in args.tlds.split(",")),
-                                domain_limit=args.domain_limit, include_github=not args.no_github)
-                elif args.command == "import-evidence":
-                    data = import_bundle(data, store, read_json(args.file))
-                elif args.command == "authorize-paid":
-                    paid.authorize(data, provider=args.provider, budget=args.budget_usd, message=args.message,
-                                   kinds=[x.strip() for x in args.kinds.split(",") if x.strip()])
-                elif args.command == "set-free":
-                    data["payment"].update(mode="free", authorization=None)
-                    event(data, "set_free")
-                elif args.command == "metrics":
-                    try:
-                        result = paid.paid_metrics(data, store, client, kind=args.kind, reserve_usd=args.reserve_usd, env_file=args.env_file)
-                    except WorkflowError:
-                        # Billing can settle even when the data task fails; do not leave a stale zero-cost report.
-                        export_reports(store.load(), store)
-                        raise
-                    result = {"cached": result["cached"], "entry_id": result["entry_id"], "keywords": len(result["metrics"]), "cost": paid.accounting(data)}
-                elif args.command == "reconcile":
-                    paid.reconcile(data, store, entry_id=args.entry_id, actual_usd=args.actual_usd, receipt=args.receipt, message=args.message)
-                elif args.command == "evidence-template":
-                    if Path(args.out).exists():
-                        raise WorkflowError("目标模板文件已存在，请指定新文件以保留已写证据。")
-                    write_json(args.out, evidence_template(data))
-                elif args.command == "plan":
-                    from .storage import require_selection
-                    require_selection(data)
-                    result = research_plan(data)
-                elif args.command == "check":
-                    errors = audit(data, store)
-                    print(json.dumps({"valid": not errors, "errors": errors}, ensure_ascii=False))
-                    return 1 if errors else 0
-                if args.command not in ("status", "plan", "evidence-template"):
-                    store.save(data)
-                    export_reports(data, store)
-                if result is None:
-                    result = summarize(data, store)
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    except (WorkflowError, OSError, ValueError, TypeError, KeyError) as exc:
+        if args.command == "radar":
+            seeds = list(args.seed)
+            if args.seeds_file:
+                seeds.extend(_read_lines_or_json(args.seeds_file))
+            tlds = tuple(t.strip().lower().lstrip(".") for t in args.tlds.split(",") if t.strip())
+            data = run_radar(
+                seeds,
+                prompt=args.prompt,
+                market=args.market,
+                language=args.language,
+                tlds=tlds,
+                domain_limit=args.domain_limit,
+                include_github=not args.no_github,
+                client=client,
+            )
+            files = export_radar(data, args.run)
+            summary = {
+                "run": str(Path(args.run).resolve()),
+                "files": files,
+                "valid_keywords": sum(1 for k in data["keywords"] if not k["is_noise"]),
+                "noise_keywords": sum(1 for k in data["keywords"] if k["is_noise"]),
+                "groups": [
+                    {
+                        "id": g["id"],
+                        "label": g["label"],
+                        "seed": g["seed"],
+                        "valid_count": g["valid_count"],
+                        "top_keywords": g["top_keywords"][:5],
+                        "available_domains": g["available_domains"],
+                        "very_new_domains": g["very_new_domains"],
+                        "github": (g["github"] or {}).get("heat_label") if g.get("github") else None,
+                    }
+                    for g in data["groups"]
+                ],
+                "failed_queries": len(data["query_summary"]["failed"]),
+            }
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "domains":
+            targets = list(args.domain)
+            if args.file:
+                targets.extend(_read_lines_or_json(args.file))
+            if not targets:
+                raise RadarError("请通过 --domain 或 --file 提供至少一个域名或 URL。")
+            results = check_domains(targets, client=client, include_traffic=not args.no_traffic, tranco_delay=1.1)
+            output = {
+                "total": len(results),
+                "very_new_60d": sum(1 for r in results if r["bucket"] == "very_new_60d"),
+                "new_1y": sum(1 for r in results if r["bucket"] in ("very_new_60d", "new_1y")),
+                "available": sum(1 for r in results if r["bucket"] == "available"),
+                "in_tranco": sum(1 for r in results if r.get("tranco_rank") is not None),
+                "domains": results,
+            }
+            if args.out:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(output, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps(output, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "paid-volume":
+            keywords = list(args.keyword)
+            if args.keywords_file:
+                keywords.extend(_read_lines_or_json(args.keywords_file))
+            result = fetch_paid_volume(
+                keywords,
+                provider=args.provider,
+                budget_usd=args.budget_usd,
+                auth_note=args.auth_note,
+                kind=args.kind,
+                env_file=args.env_file,
+                client=client,
+            )
+            if args.out:
+                out_path = Path(args.out)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                out_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+            return 0
+
+    except (RadarError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc), "command": args.command}, ensure_ascii=False))
         return 1
+    return 0
